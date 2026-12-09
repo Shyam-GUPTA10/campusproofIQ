@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "next dev -p 5173",
     "build": "next build",
-    "start": "next start -p 5173",
+    "start": "node -e \"const { spawn } = require('child_process'); const p = process.env.PORT || '5173'; spawn('npx', ['next', 'start', '-H', '0.0.0.0', '-p', p], { stdio: 'inherit', shell: true }).on('exit', c => process.exit(c || 0));\"",
     "test:e2e": "playwright test"
   },
   "dependencies": {
