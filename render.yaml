@@ -1,0 +1,45 @@
+services:
+  - type: web
+    name: campusproof-iq-api
+    runtime: python
+    rootDir: server
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m alembic upgrade head && python -m uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.9"
+      - key: APP_ENV
+        value: production
+      - key: EXPECTED_MIGRATION_HEAD
+        value: "0008"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: CORS_ORIGINS
+        value: https://campusproof-iq-web.onrender.com
+      - key: GROQ_RESUME_API_KEY
+        sync: false
+      - key: GROQ_CHAT_API_KEY
+        sync: false
+      - key: GROQ_INTERVIEW_API_KEY
+        sync: false
+      - key: DEEPGRAM_API_KEY
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+
+  - type: web
+    name: campusproof-iq-web
+    runtime: node
+    rootDir: client
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npx next start -H 0.0.0.0 -p $PORT
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: API_ORIGIN
+        value: https://campusproof-iq-api.onrender.com
