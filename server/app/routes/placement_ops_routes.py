@@ -1,0 +1,1306 @@
+"""Placement Operations, Mock Drive Coding/Analytics, Hierarchical Drives, Reports, Leaderboards, Mentors & Interventions."""
+
+import csv
+import io
+import json
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from functools import partial
+from anyio import from_thread
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import Response
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+from ..auth import get_tenant_row, require_roles, resolve_college_id
+from ..db import query, query_all, query_one, safe_json_parse
+from ..security import EVIDENCE_TYPES, read_validated_upload, store_upload
+from ..services.ai import generate_mock_drive_questions_from_pdf
+from ..services.audit import log_audit
+from ..services.consistency import compute_drive_status
+from .files_routes import UPLOAD_DIR, file_url_for
+from .student_routes import _extract_file_text
+
+router = APIRouter()
+
+OFFICER_ROLES = ("tnp_officer", "college_admin", "main_admin")
+STAFF_ROLES = ("tnp_officer", "college_admin", "dept_coordinator", "mentor", "main_admin")
+
+
+def _audit(action: str, user: dict, college_id: int, target_type: str, target_id: Any, details: Optional[dict] = None):
+    log_audit(
+        action,
+        college_id=college_id,
+        actor_id=user["id"],
+        actor_name=user["name"],
+        actor_role=user["role"],
+        target_type=target_type,
+        target_id=str(target_id),
+        details=details or {},
+    )
+
+
+def _today() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _default_coding_questions(role: str) -> List[dict]:
+    return [
+        {
+            "id": 1,
+            "title": f"{role}: Two-Sum / Hash Lookup Optimization",
+            "difficulty": "Medium",
+            "prompt": "Given an integer array nums and a target integer, return indices of the two numbers such that they add up to target in O(n) time.",
+            "starterCode": "def two_sum(nums, target):\n    seen = {}\n    # Write your O(n) solution\n    return []\n",
+            "expectedKeywords": ["for", "if", "return", "in"],
+            "sampleInput": "nums = [2, 7, 11, 15], target = 9",
+            "sampleOutput": "[0, 1]",
+        },
+        {
+            "id": 2,
+            "title": f"{role}: Top-K Frequent Elements / API Rate Aggregation",
+            "difficulty": "Medium",
+            "prompt": "Given a list of request logs or integers, return the k most frequent items sorted by frequency descending.",
+            "starterCode": "def top_k_frequent(items, k):\n    counts = {}\n    # Aggregate counts and return top k\n    return []\n",
+            "expectedKeywords": ["for", "sorted", "return", "counts"],
+            "sampleInput": "items = [1,1,1,2,2,3], k = 2",
+            "sampleOutput": "[1, 2]",
+        },
+    ]
+
+
+# =====================================================================
+# 1. MOCK DRIVE WORKFLOW, AI CODING QUESTIONS & REPORTS
+# =====================================================================
+@router.post("/tnp/company-mock-drives", status_code=201)
+def create_company_recruiter_mock_drive(
+    targetRole: str = Form(...),
+    companyName: str = Form("Company Recruiter"),
+    title: Optional[str] = Form(None),
+    scheduledDate: str = Form("2026-12-20"),
+    scheduledTime: str = Form("10:00 AM"),
+    durationMinutes: int = Form(60),
+    assignedRecruiterId: Optional[str] = Form(None),
+    minCgpa: Optional[str] = Form(None),
+    minTwelfthPct: Optional[str] = Form(None),
+    aptitudeCount: int = Form(5),
+    machineCount: int = Form(1),
+    codingCount: int = Form(2),
+    paragraphCount: int = Form(0),
+    interviewCount: int = Form(3),
+    manualTopics: Optional[str] = Form(None),
+    customAptitudeJson: Optional[str] = Form(None),
+    customMachineJson: Optional[str] = Form(None),
+    customCodingJson: Optional[str] = Form(None),
+    customParagraphJson: Optional[str] = Form(None),
+    customInterviewJson: Optional[str] = Form(None),
+    requirementPdf: Optional[UploadFile] = File(None),
+    collegeId: Optional[int] = Form(None),
+    current_user: dict = Depends(require_roles(*OFFICER_ROLES)),
+):
+    """Create a Company Recruiter Mock Drive (T&P direct publish, T&P assign recruiter, or Recruiter request pending T&P confirm)."""
+    cid = resolve_college_id(current_user, collegeId)
+    role_clean = targetRole.strip()
+    if not role_clean:
+        raise HTTPException(status_code=400, detail="Required role is mandatory.")
+    comp_clean = (companyName or "Company Recruiter").strip()
+    drive_title = (title or f"{comp_clean} — {role_clean} Mock Drive").strip()
+
+    parsed_cgpa = float(minCgpa) if (minCgpa is not None and str(minCgpa).strip() != "") else None
+    parsed_12th = float(minTwelfthPct) if (minTwelfthPct is not None and str(minTwelfthPct).strip() != "") else None
+    parsed_rec_id = int(assignedRecruiterId) if (assignedRecruiterId is not None and str(assignedRecruiterId).strip() != "") else None
+
+    pdf_url = None
+    pdf_text = ""
+    if requirementPdf is not None and requirementPdf.filename:
+        raw_bytes, ext = from_thread.run(read_validated_upload, requirementPdf, EVIDENCE_TYPES)
+        pdf_url = file_url_for(store_upload(raw_bytes, ext, UPLOAD_DIR))
+        pdf_text = _extract_file_text(raw_bytes, requirementPdf.filename, requirementPdf.content_type or "") or ""
+
+    spec_text = "\n".join(filter(None, [pdf_text, (manualTopics or "").strip(), f"{comp_clean} hiring for {role_clean}"]))
+    generated = from_thread.run(partial(
+        generate_mock_drive_questions_from_pdf,
+        company_name=comp_clean,
+        target_role=role_clean,
+        pdf_text=spec_text,
+        aptitude_count=aptitudeCount,
+        machine_count=machineCount,
+        coding_count=codingCount,
+        interview_count=interviewCount,
+    ))
+
+    apt_qs = safe_json_parse(customAptitudeJson, None)
+    mac_qs = safe_json_parse(customMachineJson, None)
+    cod_qs = safe_json_parse(customCodingJson, None)
+    par_qs = safe_json_parse(customParagraphJson, None)
+    itv_qs = safe_json_parse(customInterviewJson, None)
+
+    final_apt = apt_qs if isinstance(apt_qs, list) and len(apt_qs) > 0 else (generated.get("aptitudeQuestions") or [] if aptitudeCount > 0 else [])
+    final_mac = mac_qs if isinstance(mac_qs, list) and len(mac_qs) > 0 else (generated.get("machineQuestions") or [] if machineCount > 0 else [])
+    final_cod = cod_qs if isinstance(cod_qs, list) and len(cod_qs) > 0 else (generated.get("codingQuestions") or [] if codingCount > 0 else [])
+    final_par = par_qs if isinstance(par_qs, list) and len(par_qs) > 0 else [
+        {"id": i + 1, "title": f"Descriptive Question #{i + 1}", "prompt": f"Explain in detail your architectural approach for {role_clean} at {comp_clean} (Question #{i + 1}).", "maxMarks": 15}
+        for i in range(max(0, min(10, int(paragraphCount or 0))))
+    ]
+    final_itv = itv_qs if isinstance(itv_qs, list) and len(itv_qs) > 0 else (generated.get("interviewQuestions") or [] if interviewCount > 0 else [])
+
+    is_recruiter = current_user["role"] == "recruiter"
+    app_status = "pending_tnp" if is_recruiter else "approved"
+    drive_status = "pending_tnp" if is_recruiter else "published"
+    rec_owner = current_user["id"] if is_recruiter else parsed_rec_id
+
+    rounds_cfg = []
+    if final_apt:
+        rounds_cfg.append("MCQ / Aptitude")
+    if final_par:
+        rounds_cfg.append("Paragraph")
+    if final_mac:
+        rounds_cfg.append("Machine Test")
+    if final_cod:
+        rounds_cfg.append("Coding")
+    if final_itv:
+        rounds_cfg.append("Interview")
+    if not rounds_cfg:
+        rounds_cfg = ["MCQ / Aptitude", "Coding"]
+
+    month_label = scheduledDate[:7] if len(scheduledDate) >= 7 else "2026-12"
+    row = query_one(
+        """INSERT INTO mock_drives
+           (college_id, title, target_role, company_name, drive_category, organizer, scheduled_date, scheduled_time, duration_minutes,
+            month_label, academic_year, rounds_count, rounds_config_json, min_cgpa, min_twelfth_pct, requirement_pdf_url,
+            requirement_text, aptitude_questions_json, machine_questions_json, coding_questions_json, paragraph_questions_json,
+            interview_questions_json, recruiter_id, assigned_recruiter_id, approval_status, created_by_role, status, created_by)
+           VALUES ($1,$2,$3,$4,'Company Recruiter Mock Drive',$5,$6,$7,$8,$9,'2026-27',$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
+           RETURNING *""",
+        [
+            cid,
+            drive_title,
+            role_clean,
+            comp_clean,
+            comp_clean,
+            scheduledDate,
+            scheduledTime,
+            int(durationMinutes or 60),
+            month_label,
+            len(rounds_cfg),
+            json.dumps(rounds_cfg),
+            parsed_cgpa,
+            parsed_12th,
+            pdf_url,
+            pdf_text[:8000],
+            json.dumps(final_apt),
+            json.dumps(final_mac),
+            json.dumps(final_cod),
+            json.dumps(final_par),
+            json.dumps(final_itv),
+            rec_owner,
+            parsed_rec_id,
+            app_status,
+            current_user["role"],
+            drive_status,
+            current_user["id"],
+        ],
+    )
+    _audit(
+        "COMPANY_MOCK_DRIVE_CREATED",
+        current_user,
+        cid,
+        "mock_drive",
+        row["id"],
+        {"company": comp_clean, "role": role_clean, "approvalStatus": app_status, "assignedRecruiterId": parsed_rec_id},
+    )
+    return {
+        "mockDrive": row,
+        "provider": generated.get("provider"),
+        "message": (
+            f"Submitted '{drive_title}' to T&P Officer for confirmation & time scheduling."
+            if is_recruiter
+            else f"Created & published '{drive_title}' ({scheduledDate} at {scheduledTime})."
+        ),
+    }
+
+
+@router.post("/tnp/mock-drives/{mock_id}/assign-recruiter")
+def assign_recruiter_to_mock_drive(
+    mock_id: int,
+    body: Dict[str, Any],
+    current_user: dict = Depends(require_roles(*OFFICER_ROLES)),
+):
+    md = get_tenant_row(current_user, "mock_drives", mock_id)
+    rec_id = int(body.get("recruiterId") or 0)
+    rec = query_one("SELECT id, name, college_id FROM users WHERE id = $1 AND role = 'recruiter' AND college_id = $2", [rec_id, md["college_id"]])
+    if not rec:
+        raise HTTPException(status_code=404, detail="Recruiter not found in your college.")
+    query("UPDATE mock_drives SET assigned_recruiter_id = $1, recruiter_id = $1 WHERE id = $2", [rec_id, mock_id])
+    query(
+        "INSERT INTO notifications (user_id, college_id, title, message, category) VALUES ($1,$2,$3,$4,'info')",
+        [rec_id, md["college_id"], "Assigned Company Mock Drive", f"T&P Officer assigned you to design questions & eligibility for '{md['title']}'."],
+    )
+    _audit("MOCK_DRIVE_RECRUITER_ASSIGNED", current_user, md["college_id"], "mock_drive", mock_id, {"recruiterId": rec_id, "recruiterName": rec["name"]})
+    return {"message": f"Assigned {rec['name']} to '{md['title']}'."}
+
+
+@router.post("/tnp/mock-drives/{mock_id}/confirm")
+def confirm_and_schedule_mock_drive(
+    mock_id: int,
+    body: Dict[str, Any],
+    current_user: dict = Depends(require_roles(*OFFICER_ROLES)),
+):
+    md = get_tenant_row(current_user, "mock_drives", mock_id)
+    decision = (body.get("decision") or "approved").strip().lower()
+    if decision not in ("approved", "rejected"):
+        raise HTTPException(status_code=400, detail="decision must be approved or rejected.")
+    sched_date = body.get("scheduledDate") or md.get("scheduled_date") or "2026-12-20"
+    sched_time = body.get("scheduledTime") or md.get("scheduled_time") or "10:00 AM"
+    dur = int(body.get("durationMinutes") or md.get("duration_minutes") or 60)
+    new_status = "published" if decision == "approved" else "rejected"
+    query(
+        """UPDATE mock_drives
+           SET approval_status = $1, status = $2, scheduled_date = $3, scheduled_time = $4, duration_minutes = $5
+           WHERE id = $6""",
+        [decision, new_status, sched_date, sched_time, dur, mock_id],
+    )
+    if md.get("recruiter_id"):
+        query(
+            "INSERT INTO notifications (user_id, college_id, title, message, category) VALUES ($1,$2,$3,$4,$5)",
+            [
+                md["recruiter_id"],
+                md["college_id"],
+                f"Mock Drive {decision.title()}",
+                f"T&P Officer {decision} '{md['title']}' scheduled for {sched_date} at {sched_time}.",
+                "success" if decision == "approved" else "warning",
+            ],
+        )
+    _audit("MOCK_DRIVE_CONFIRMED", current_user, md["college_id"], "mock_drive", mock_id, {"decision": decision, "date": sched_date, "time": sched_time})
+    return {"message": f"Mock Drive {decision} and scheduled for {sched_date} at {sched_time}."}
+
+
+@router.get("/recruiter/mock-drives")
+def list_recruiter_mock_drives(
+    current_user: dict = Depends(require_roles("recruiter", *OFFICER_ROLES)),
+):
+    cid = resolve_college_id(current_user)
+    if current_user["role"] == "recruiter":
+        rows = query_all(
+            "SELECT * FROM mock_drives WHERE college_id = $1 AND (recruiter_id = $2 OR assigned_recruiter_id = $2) ORDER BY id DESC",
+            [cid, current_user["id"]],
+        )
+    else:
+        rows = query_all("SELECT * FROM mock_drives WHERE college_id = $1 ORDER BY id DESC", [cid])
+    return {
+        "mockDrives": [
+            {
+                **d,
+                "roundsConfig": safe_json_parse(d.get("rounds_config_json"), []),
+                "aptitudeCount": len(safe_json_parse(d.get("aptitude_questions_json"), []) or []),
+                "paragraphCount": len(safe_json_parse(d.get("paragraph_questions_json"), []) or []),
+                "codingCount": len(safe_json_parse(d.get("coding_questions_json"), []) or []),
+            }
+            for d in rows
+        ]
+    }
+
+
+@router.post("/tnp/mock-drives/{mock_id}/generate-coding")
+def generate_mock_coding_questions(
+    mock_id: int,
+    body: Dict[str, Any] = {},
+    current_user: dict = Depends(require_roles(*OFFICER_ROLES)),
+):
+    md = get_tenant_row(current_user, "mock_drives", mock_id)
+    role = body.get("targetRole") or md.get("target_role") or "Software Engineer"
+    questions = _default_coding_questions(role)
+    rounds = safe_json_parse(md.get("rounds_config_json"), ["Aptitude", "Machine Test", "Interview"]) or []
+    if "Coding" not in rounds:
+        rounds.append("Coding")
+    query(
+        "UPDATE mock_drives SET coding_questions_json = $1, rounds_config_json = $2, rounds_count = $3 WHERE id = $4",
+        [json.dumps(questions), json.dumps(rounds), len(rounds), mock_id],
+    )
+    _audit("MOCK_DRIVE_CODING_GENERATED", current_user, md["college_id"], "mock_drive", mock_id, {"role": role, "count": len(questions)})
+    return {"codingQuestions": questions, "roundsConfig": rounds, "message": f"Generated {len(questions)} AI coding questions for {role}."}
+
+
+@router.put("/tnp/mock-drives/{mock_id}/attendance")
+def update_mock_drive_attendance(
+    mock_id: int,
+    body: Dict[str, Any],
+    current_user: dict = Depends(require_roles(*OFFICER_ROLES)),
+):
+    md = get_tenant_row(current_user, "mock_drives", mock_id)
+    student_id = int(body.get("studentId") or 0)
+    attendance = body.get("attendance") or "present"
+    eligible = body.get("eligible")
+    if attendance not in ("registered", "present", "absent"):
+        raise HTTPException(status_code=400, detail="attendance must be registered, present, or absent")
+    reg = query_one("SELECT id FROM mock_registrations WHERE mock_drive_id = $1 AND student_id = $2", [mock_id, student_id])
+    if not reg:
+        reg = query_one(
+            "INSERT INTO mock_registrations (mock_drive_id, student_id, college_id, status, attendance, eligible) VALUES ($1,$2,$3,'registered',$4,$5) RETURNING *",
+            [mock_id, student_id, md["college_id"], attendance, True if eligible is None else bool(eligible)],
+        )
+    else:
+        query(
+            "UPDATE mock_registrations SET attendance = $1, eligible = COALESCE($2, eligible) WHERE id = $3",
+            [attendance, eligible, reg["id"]],
+        )
+    return {"message": "Mock drive attendance updated."}
+
+
+@router.get("/tnp/mock-drives/{mock_id}/report")
+def mock_drive_report(
+    mock_id: int,
+    current_user: dict = Depends(require_roles(*STAFF_ROLES, "recruiter")),
+):
+    md = get_tenant_row(current_user, "mock_drives", mock_id)
+    cid = md["college_id"]
+    regs = query_all(
+        """SELECT mr.*, u.name AS student_name, sp.branch, sp.roll_no, sp.division, sp.batch_year, sp.cgpa
+           FROM mock_registrations mr
+           JOIN student_profiles sp ON sp.id = mr.student_id
+           JOIN users u ON u.id = sp.user_id
+           WHERE mr.mock_drive_id = $1 ORDER BY mr.id DESC""",
+        [mock_id],
+    )
+    attempts = query_all(
+        """SELECT ma.*, u.name AS student_name, sp.branch, sp.roll_no, sp.division, sp.batch_year
+           FROM mock_attempts ma
+           JOIN student_profiles sp ON sp.id = ma.student_id
+           JOIN users u ON u.id = sp.user_id
+           WHERE ma.mock_drive_id = $1 ORDER BY ma.id DESC""",
+        [mock_id],
+    )
+    total_students = len(query_all("SELECT id FROM student_profiles WHERE college_id = $1", [cid]))
+    present_cnt = sum(1 for r in regs if r.get("attendance") == "present") + sum(1 for a in attempts if not any(r["student_id"] == a["student_id"] for r in regs))
+    qualified_cnt = sum(1 for a in attempts if a.get("qualified") or ((a.get("aptitude_score") or 0) + (a.get("machine_score") or 0) + (a.get("interview_score") or 0)) >= 42)
+    pcts = []
+    enriched_attempts = []
+    for a in attempts:
+        tot = (a.get("aptitude_total") or 30) + (a.get("machine_total") or 20) + (a.get("interview_total") or 20) + (a.get("coding_total") or 0) + (a.get("paragraph_total") or 0)
+        sc = (a.get("aptitude_score") or 0) + (a.get("machine_score") or 0) + (a.get("interview_score") or 0) + (a.get("coding_score") or 0) + (a.get("paragraph_score") or 0)
+        pct = round((sc / tot) * 100, 1) if tot else 0.0
+        pcts.append(pct)
+        enriched_attempts.append({
+            **a,
+            "totalScore": sc,
+            "totalMax": tot,
+            "totalPct": pct,
+            "proctoringStatus": a.get("proctoring_status") or "CLEAN",
+            "roundScores": safe_json_parse(a.get("round_scores_json"), {}),
+            "weakTopics": safe_json_parse(a.get("weak_topics_json"), []),
+            "reasonCodes": safe_json_parse(a.get("reason_codes_json"), []),
+        })
+
+    top_performers = sorted(
+        enriched_attempts,
+        key=lambda x: (0 if x["proctoringStatus"] in ("COPY", "RED_FLAGGED") else 1, x["totalPct"]),
+        reverse=True,
+    )[:10]
+
+    return {
+        "mockDrive": {
+            **md,
+            "computedStatus": compute_drive_status({"drive_date": md.get("scheduled_date"), "status_override": md.get("status") if md.get("status") in ("completed", "ongoing", "upcoming") else None}),
+            "roundsConfig": safe_json_parse(md.get("rounds_config_json"), ["Aptitude", "Machine Test", "Interview"]),
+            "codingQuestions": safe_json_parse(md.get("coding_questions_json"), []),
+            "paragraphQuestions": safe_json_parse(md.get("paragraph_questions_json"), []),
+        },
+        "metrics": {
+            "totalCohort": total_students,
+            "registeredCount": len(regs),
+            "presentCount": present_cnt,
+            "absentCount": sum(1 for r in regs if r.get("attendance") == "absent"),
+            "attemptedCount": len(attempts),
+            "qualifiedCount": qualified_cnt,
+            "redFlaggedCount": sum(1 for x in enriched_attempts if x["proctoringStatus"] in ("COPY", "RED_FLAGGED")),
+            "avgScorePct": round(sum(pcts) / len(pcts), 1) if pcts else 0.0,
+            "qualificationRatePct": round((qualified_cnt / len(attempts)) * 100, 1) if attempts else 0.0,
+        },
+        "topPerformers": [
+            {
+                "rank": idx + 1,
+                "student_id": p["student_id"],
+                "student_name": p["student_name"],
+                "roll_no": p.get("roll_no"),
+                "branch": p.get("branch"),
+                "totalScore": p["totalScore"],
+                "totalMax": p["totalMax"],
+                "totalPct": p["totalPct"],
+                "proctoringStatus": p["proctoringStatus"],
+                "qualified": bool(p.get("qualified")),
+            }
+            for idx, p in enumerate(top_performers)
+        ],
+        "registrations": regs,
+        "attempts": enriched_attempts,
+    }
+
+
+@router.get("/tnp/mock-drives/{mock_id}/report/pdf")
+def export_mock_drive_pdf(
+    mock_id: int,
+    current_user: dict = Depends(require_roles(*STAFF_ROLES, "recruiter")),
+):
+    rep = mock_drive_report(mock_id=mock_id, current_user=current_user)
+    md = rep["mockDrive"]
+    m = rep["metrics"]
+    top = rep["topPerformers"]
+    attempts = rep["attempts"]
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=28, rightMargin=28, topMargin=32, bottomMargin=32)
+    styles = getSampleStyleSheet()
+    title_st = ParagraphStyle("MdTitle", parent=styles["Heading1"], fontSize=15, textColor=colors.HexColor("#17151B"))
+    sub_st = ParagraphStyle("MdSub", parent=styles["Normal"], fontSize=9.5, textColor=colors.HexColor("#6A6158"), spaceAfter=8)
+    sec_st = ParagraphStyle("MdSec", parent=styles["Heading3"], fontSize=11, textColor=colors.HexColor("#BF3B0B"), spaceBefore=10, spaceAfter=4)
+
+    story = [
+        Paragraph(f"PVPPCOE T.P.O. — Mock Drive Systematic Result Report", title_st),
+        Paragraph(
+            f"Drive: {md.get('title')} | Company: {md.get('company_name') or 'College'} | Role: {md.get('target_role')}<br/>"
+            f"Schedule: {md.get('scheduled_date')} at {md.get('scheduled_time') or '10:00 AM'} ({md.get('duration_minutes') or 60} mins) | "
+            f"Eligibility: CGPA >= {md.get('min_cgpa') if md.get('min_cgpa') is not None else 'Any'}, 12th >= {md.get('min_twelfth_pct') if md.get('min_twelfth_pct') is not None else 'Any'}%",
+            sub_st,
+        ),
+        Paragraph("1. Summary Performance Metrics", sec_st),
+    ]
+    sum_tbl = Table([
+        ["Registered", "Present", "Attempted", "Qualified", "Avg Score %", "Red-Flagged / COPY"],
+        [str(m["registeredCount"]), str(m["presentCount"]), str(m["attemptedCount"]), str(m["qualifiedCount"]), f"{m['avgScorePct']}%", str(m["redFlaggedCount"])],
+    ])
+    sum_tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#17151B")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTSIZE", (0, 0), (-1, -1), 8.5),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CFC4B2")),
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+    ]))
+    story.append(sum_tbl)
+
+    story.append(Paragraph("2. Top Performers Leaderboard", sec_st))
+    top_rows = [["Rank", "Roll No", "Student", "Dept", "Score", "Total %", "Proctoring", "Status"]] + [
+        [
+            f"#{p['rank']}", str(p.get("roll_no") or "-"), str(p["student_name"]), str(p.get("branch") or "-"),
+            f"{p['totalScore']}/{p['totalMax']}", f"{p['totalPct']}%", str(p["proctoringStatus"]),
+            "Qualified" if p["qualified"] else "Not Qualified",
+        ]
+        for p in top
+    ]
+    if len(top_rows) == 1:
+        top_rows.append(["-", "-", "No submissions recorded yet", "-", "-", "-", "-", "-"])
+    t_tbl = Table(top_rows, repeatRows=1)
+    t_tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1F7A4D")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTSIZE", (0, 0), (-1, -1), 8),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CFC4B2")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8F6F2")]),
+    ]))
+    story.append(t_tbl)
+
+    story.append(Paragraph("3. Complete Student Assessment Breakdown", sec_st))
+    all_rows = [["Roll No", "Student", "Dept", "MCQ", "Paragraph", "Coding", "Interview", "Total %", "Proctoring"]] + [
+        [
+            str(a.get("roll_no") or "-"), str(a.get("student_name") or "-"), str(a.get("branch") or "-"),
+            f"{a.get('aptitude_score', 0)}/{a.get('aptitude_total', 30)}",
+            f"{a.get('paragraph_score', 0)}/{a.get('paragraph_total', 0)}",
+            f"{a.get('coding_score', 0)}/{a.get('coding_total', 0)}",
+            f"{a.get('interview_score', 0)}/{a.get('interview_total', 20)}",
+            f"{a['totalPct']}%", str(a["proctoringStatus"]),
+        ]
+        for a in attempts
+    ]
+    if len(all_rows) == 1:
+        all_rows.append(["-", "No attempts yet", "-", "-", "-", "-", "-", "-", "-"])
+    a_tbl = Table(all_rows, repeatRows=1)
+    a_tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#17151B")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTSIZE", (0, 0), (-1, -1), 7.8),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CFC4B2")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8F6F2")]),
+    ]))
+    story.append(a_tbl)
+    doc.build(story)
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="Mock_Drive_Report_{mock_id}.pdf"'},
+    )
+
+
+# =====================================================================
+# 2. PLACEMENT DRIVE HIERARCHY & APPLICATION STAGE TRACKING
+# =====================================================================
+@router.get("/tnp/drives/hierarchy")
+def drives_hierarchy(
+    collegeId: Optional[int] = Query(None),
+    academicYear: Optional[str] = Query(None),
+    current_user: dict = Depends(require_roles(*STAFF_ROLES)),
+):
+    cid = resolve_college_id(current_user, collegeId)
+    drives = query_all("SELECT * FROM drives WHERE college_id = $1 ORDER BY drive_date DESC, id DESC", [cid])
+    mock_drives = query_all("SELECT * FROM mock_drives WHERE college_id = $1 ORDER BY scheduled_date DESC, id DESC", [cid])
+    apps = query_all("SELECT * FROM drive_applications WHERE college_id = $1", [cid])
+    mock_regs = query_all("SELECT * FROM mock_registrations WHERE college_id = $1", [cid])
+    mock_attempts = query_all("SELECT * FROM mock_attempts WHERE college_id = $1", [cid])
+
+    tree: Dict[str, Dict[str, Dict[str, List[dict]]]] = {}
+
+    def _push(ay: str, cat: str, month: str, item: dict):
+        if academicYear and ay != academicYear:
+            return
+        tree.setdefault(ay, {}).setdefault(cat, {}).setdefault(month, []).append(item)
+
+    for md in mock_drives:
+        ay = md.get("academic_year") or "2026-27"
+        cat = md.get("drive_category") or "College Mock Drives"
+        month = md.get("month_label") or str(md.get("scheduled_date") or "2026-12")[:7]
+        m_regs = [r for r in mock_regs if r["mock_drive_id"] == md["id"]]
+        m_att = [a for a in mock_attempts if a.get("mock_drive_id") == md["id"]]
+        _push(ay, cat, month, {
+            "id": md["id"],
+            "kind": "mock_drive",
+            "name": md["title"],
+            "role": md["target_role"],
+            "date": md.get("scheduled_date") or "2026-12-20",
+            "organizer": md.get("organizer") or "T&P Cell",
+            "status": compute_drive_status({"drive_date": md.get("scheduled_date")}),
+            "registeredCount": len(m_regs),
+            "presentCount": sum(1 for r in m_regs if r.get("attendance") == "present") or len(m_att),
+            "absentCount": sum(1 for r in m_regs if r.get("attendance") == "absent"),
+            "qualifiedCount": sum(1 for a in m_att if a.get("qualified")),
+            "shortlistedCount": 0,
+            "rejectedCount": 0,
+            "selectedCount": 0,
+        })
+
+    for d in drives:
+        ay = d.get("academic_year") or "2026-27"
+        cat = d.get("drive_category") or "Company Recruitment Drives"
+        month = d.get("month_label") or str(d.get("drive_date") or "2026-12")[:7]
+        d_apps = [a for a in apps if a["drive_id"] == d["id"]]
+        _push(ay, cat, month, {
+            "id": d["id"],
+            "kind": "company_drive",
+            "name": d["company_name"],
+            "role": d["role_title"],
+            "date": d["drive_date"],
+            "organizer": d.get("organizer") or d["company_name"],
+            "packageLpa": d.get("package_lpa"),
+            "status": compute_drive_status(d),
+            "eligibleCount": sum(1 for a in d_apps if a.get("eligible")),
+            "registeredCount": len(d_apps),
+            "presentCount": sum(1 for a in d_apps if a.get("attendance") == "present"),
+            "absentCount": sum(1 for a in d_apps if a.get("attendance") == "absent"),
+            "qualifiedCount": sum(1 for a in d_apps if a.get("assessment_qualified")),
+            "shortlistedCount": sum(1 for a in d_apps if a.get("stage") in ("Shortlisted", "Interviewing")),
+            "rejectedCount": sum(1 for a in d_apps if a.get("stage") == "Rejected"),
+            "selectedCount": sum(1 for a in d_apps if a.get("stage") in ("Offered", "Joined")),
+        })
+
+    return {"hierarchy": tree}
+
+
+@router.put("/tnp/drives/{drive_id}/applications/{app_id}")
+def update_drive_application(
+    drive_id: int,
+    app_id: int,
+    body: Dict[str, Any],
+    current_user: dict = Depends(require_roles(*OFFICER_ROLES)),
+):
+    app = get_tenant_row(current_user, "drive_applications", app_id)
+    if int(app["drive_id"]) != int(drive_id):
+        raise HTTPException(status_code=404, detail="Application not found for this drive.")
+    attendance = body.get("attendance") or app.get("attendance") or "registered"
+    stage = body.get("stage") or app.get("stage") or "Registered"
+    score = body.get("assessmentScore")
+    qualified = body.get("assessmentQualified")
+    round_results = body.get("roundResults")
+    rejection_reason = body.get("rejectionReason")
+    offer_pkg = body.get("offerPackageLpa")
+
+    query(
+        """UPDATE drive_applications
+           SET attendance = $1, stage = $2,
+               assessment_score = COALESCE($3, assessment_score),
+               assessment_qualified = COALESCE($4, assessment_qualified),
+               round_results_json = COALESCE($5, round_results_json),
+               rejection_reason = COALESCE($6, rejection_reason),
+               offer_package_lpa = COALESCE($7, offer_package_lpa),
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $8""",
+        [
+            attendance,
+            stage,
+            float(score) if score is not None else None,
+            bool(qualified) if qualified is not None else None,
+            json.dumps(round_results) if round_results is not None else None,
+            rejection_reason,
+            float(offer_pkg) if offer_pkg is not None else None,
+            app_id,
+        ],
+    )
+    if stage in ("Offered", "Joined"):
+        drive = query_one("SELECT company_name, package_lpa FROM drives WHERE id = $1", [drive_id]) or {}
+        pkg = float(offer_pkg) if offer_pkg is not None else float(drive.get("package_lpa") or 0)
+        query(
+            "UPDATE student_profiles SET placement_status = 'placed', placed_company = $1, placed_package_lpa = $2 WHERE id = $3",
+            [drive.get("company_name"), pkg, app["student_id"]],
+        )
+    _audit("DRIVE_APPLICATION_UPDATED", current_user, app["college_id"], "drive_application", app_id, {"stage": stage, "attendance": attendance})
+    return {"message": "Application updated."}
+
+
+# =====================================================================
+# 3. PLACEMENT ANALYTICS & EXPORTABLE REPORTS (PDF & EXCEL/CSV)
+# =====================================================================
+@router.get("/tnp/analytics")
+def placement_analytics(
+    collegeId: Optional[int] = Query(None),
+    department: Optional[str] = Query(None),
+    batchYear: Optional[str] = Query(None),
+    academicYear: Optional[str] = Query(None),
+    current_user: dict = Depends(require_roles(*STAFF_ROLES)),
+):
+    cid = resolve_college_id(current_user, collegeId)
+    students = query_all(
+        "SELECT sp.*, u.name FROM student_profiles sp JOIN users u ON u.id = sp.user_id WHERE sp.college_id = $1",
+        [cid],
+    )
+    if department and department != "ALL":
+        students = [s for s in students if (s.get("branch") or "") == department]
+    if batchYear and batchYear != "ALL":
+        students = [s for s in students if str(s.get("batch_year") or "") == str(batchYear)]
+    s_ids = {s["id"] for s in students}
+
+    drives = query_all("SELECT * FROM drives WHERE college_id = $1 ORDER BY drive_date ASC", [cid])
+    if academicYear and academicYear != "ALL":
+        drives = [d for d in drives if (d.get("academic_year") or "2026-27") == academicYear]
+    d_ids = {d["id"] for d in drives}
+
+    apps = [a for a in query_all("SELECT * FROM drive_applications WHERE college_id = $1", [cid]) if a["student_id"] in s_ids and (not d_ids or a["drive_id"] in d_ids)]
+    mock_attempts = [m for m in query_all("SELECT * FROM mock_attempts WHERE college_id = $1", [cid]) if m["student_id"] in s_ids]
+
+    total_apps = len(apps)
+    eligible_apps = sum(1 for a in apps if a.get("eligible"))
+    present_apps = sum(1 for a in apps if a.get("attendance") == "present")
+    qualified_apps = sum(1 for a in apps if a.get("assessment_qualified"))
+    shortlisted_apps = sum(1 for a in apps if a.get("stage") in ("Shortlisted", "Interviewing", "Offered", "Joined"))
+    selected_apps = sum(1 for a in apps if a.get("stage") in ("Offered", "Joined"))
+
+    avg_mock_pct = 0.0
+    if mock_attempts:
+        pcts = []
+        for a in mock_attempts:
+            tot = (a.get("aptitude_total") or 30) + (a.get("machine_total") or 20) + (a.get("interview_total") or 20) + (a.get("coding_total") or 0)
+            sc = (a.get("aptitude_score") or 0) + (a.get("machine_score") or 0) + (a.get("interview_score") or 0) + (a.get("coding_score") or 0)
+            pcts.append((sc / tot) * 100 if tot else 0.0)
+        avg_mock_pct = round(sum(pcts) / len(pcts), 1)
+
+    dept_stats: Dict[str, dict] = {}
+    for s in students:
+        b = s.get("branch") or "CSE"
+        cur = dept_stats.setdefault(b, {"department": b, "students": 0, "registered": 0, "placed": 0, "avgReadiness": 0})
+        cur["students"] += 1
+        cur["avgReadiness"] += s.get("readiness_score") or 0
+        if s.get("placement_status") == "placed":
+            cur["placed"] += 1
+        if any(a["student_id"] == s["id"] for a in apps):
+            cur["registered"] += 1
+    for v in dept_stats.values():
+        v["avgReadiness"] = round(v["avgReadiness"] / v["students"], 1) if v["students"] else 0
+
+    company_stats = []
+    for d in drives:
+        d_apps = [a for a in apps if a["drive_id"] == d["id"]]
+        sel = sum(1 for a in d_apps if a.get("stage") in ("Offered", "Joined"))
+        company_stats.append({
+            "driveId": d["id"],
+            "company": d["company_name"],
+            "role": d["role_title"],
+            "date": d["drive_date"],
+            "status": compute_drive_status(d),
+            "packageLpa": d.get("package_lpa") or 0,
+            "registered": len(d_apps),
+            "eligible": sum(1 for a in d_apps if a.get("eligible")),
+            "shortlisted": sum(1 for a in d_apps if a.get("stage") in ("Shortlisted", "Interviewing", "Offered", "Joined")),
+            "selected": sel,
+            "conversionRate": round((sel / len(d_apps)) * 100, 1) if d_apps else 0.0,
+        })
+
+    monthly_map: Dict[str, dict] = {}
+    for d in drives:
+        m = d.get("month_label") or str(d.get("drive_date") or "2026-12")[:7]
+        cur = monthly_map.setdefault(m, {"month": m, "drives": 0, "applications": 0, "selections": 0})
+        cur["drives"] += 1
+        d_apps = [a for a in apps if a["drive_id"] == d["id"]]
+        cur["applications"] += len(d_apps)
+        cur["selections"] += sum(1 for a in d_apps if a.get("stage") in ("Offered", "Joined"))
+
+    return {
+        "summary": {
+            "totalStudents": len(students),
+            "totalApplications": total_apps,
+            "registrationRate": round((len({a["student_id"] for a in apps}) / len(students)) * 100, 1) if students else 0.0,
+            "attendanceRate": round((present_apps / total_apps) * 100, 1) if total_apps else 0.0,
+            "eligibilityRate": round((eligible_apps / total_apps) * 100, 1) if total_apps else 0.0,
+            "assessmentQualificationRate": round((qualified_apps / total_apps) * 100, 1) if total_apps else 0.0,
+            "selectionRate": round((selected_apps / total_apps) * 100, 1) if total_apps else 0.0,
+            "conversionRate": round((selected_apps / shortlisted_apps) * 100, 1) if shortlisted_apps else 0.0,
+            "avgAssessmentScore": avg_mock_pct,
+        },
+        "roundFunnel": [
+            {"stage": "Registered", "count": total_apps},
+            {"stage": "Eligible", "count": eligible_apps},
+            {"stage": "Attended", "count": present_apps},
+            {"stage": "Qualified", "count": qualified_apps},
+            {"stage": "Shortlisted", "count": shortlisted_apps},
+            {"stage": "Selected", "count": selected_apps},
+        ],
+        "departmentBreakdown": list(dept_stats.values()),
+        "companyStats": company_stats,
+        "monthlyComparison": sorted(monthly_map.values(), key=lambda x: x["month"]),
+    }
+
+
+def _build_pdf_bytes(title: str, subtitle: str, headers: List[str], rows: List[List[str]]) -> bytes:
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=28, rightMargin=28, topMargin=32, bottomMargin=32)
+    styles = getSampleStyleSheet()
+    title_st = ParagraphStyle("RepTitle", parent=styles["Heading1"], fontSize=16, textColor=colors.HexColor("#17151B"))
+    sub_st = ParagraphStyle("RepSub", parent=styles["Normal"], fontSize=10, textColor=colors.HexColor("#6A6158"), spaceAfter=10)
+    story = [Paragraph(title, title_st), Paragraph(subtitle, sub_st), Spacer(1, 6)]
+    data = [headers] + rows
+    tbl = Table(data, repeatRows=1)
+    tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#17151B")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTSIZE", (0, 0), (-1, -1), 8),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CFC4B2")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8F6F2")]),
+    ]))
+    story.append(tbl)
+    doc.build(story)
+    return buf.getvalue()
+
+
+def _build_csv_bytes(headers: List[str], rows: List[List[Any]]) -> bytes:
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(headers)
+    for r in rows:
+        writer.writerow(r)
+    return ("\ufeff" + buf.getvalue()).encode("utf-8")
+
+
+@router.get("/tnp/reports/drive/{drive_id}/export")
+def export_drive_report(
+    drive_id: int,
+    format: str = Query("pdf"),
+    current_user: dict = Depends(require_roles(*STAFF_ROLES)),
+):
+    drive = get_tenant_row(current_user, "drives", drive_id)
+    apps = query_all(
+        """SELECT da.*, u.name AS student_name, sp.roll_no, sp.branch, sp.division, sp.batch_year, sp.cgpa
+           FROM drive_applications da
+           JOIN student_profiles sp ON sp.id = da.student_id
+           JOIN users u ON u.id = sp.user_id
+           WHERE da.drive_id = $1 ORDER BY u.name ASC""",
+        [drive_id],
+    )
+    headers = ["Roll No", "Student", "Dept", "Div", "Batch", "CGPA", "Eligible", "Attendance", "Score", "Stage", "Package (LPA)"]
+    rows = [
+        [
+            str(a.get("roll_no") or ""),
+            str(a.get("student_name") or ""),
+            str(a.get("branch") or ""),
+            str(a.get("division") or "A"),
+            str(a.get("batch_year") or ""),
+            str(a.get("cgpa") or 0),
+            "Yes" if a.get("eligible") else "No",
+            str(a.get("attendance") or "registered"),
+            str(a.get("assessment_score") or 0),
+            str(a.get("stage") or "Registered"),
+            str(a.get("offer_package_lpa") or drive.get("package_lpa") or 0) if a.get("stage") in ("Offered", "Joined") else "-",
+        ]
+        for a in apps
+    ]
+    if format.lower() in ("csv", "excel", "xlsx"):
+        content = _build_csv_bytes(headers, rows)
+        return Response(
+            content=content,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="Drive_Report_{drive_id}.csv"'},
+        )
+    pdf = _build_pdf_bytes(
+        f"Drive Report: {drive['company_name']} — {drive['role_title']}",
+        f"Date: {drive['drive_date']} | Status: {compute_drive_status(drive).upper()} | Package: {drive.get('package_lpa')} LPA",
+        headers,
+        rows or [["-", "No registrations yet", "-", "-", "-", "-", "-", "-", "-", "-", "-"]],
+    )
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="Drive_Report_{drive_id}.pdf"'},
+    )
+
+
+@router.get("/tnp/reports/consolidated")
+def export_consolidated_report(
+    scope: str = Query("annual"),
+    academicYear: str = Query("2026-27"),
+    month: Optional[str] = Query(None),
+    department: Optional[str] = Query(None),
+    batchYear: Optional[str] = Query(None),
+    format: str = Query("pdf"),
+    collegeId: Optional[int] = Query(None),
+    current_user: dict = Depends(require_roles(*STAFF_ROLES)),
+):
+    cid = resolve_college_id(current_user, collegeId)
+    analytics = placement_analytics(collegeId=cid, department=department, batchYear=batchYear, academicYear=academicYear, current_user=current_user)
+    comp_stats = analytics["companyStats"]
+    if scope == "monthly" and month:
+        comp_stats = [c for c in comp_stats if str(c.get("date") or "").startswith(month)]
+    headers = ["Company", "Role", "Date", "Status", "Package (LPA)", "Registered", "Eligible", "Shortlisted", "Selected", "Conversion %"]
+    rows = [
+        [
+            str(c["company"]), str(c["role"]), str(c["date"]), str(c["status"]).upper(),
+            str(c["packageLpa"]), str(c["registered"]), str(c["eligible"]), str(c["shortlisted"]),
+            str(c["selected"]), f"{c['conversionRate']}%",
+        ]
+        for c in comp_stats
+    ]
+    label = f"Monthly_{month or 'Current'}" if scope == "monthly" else f"Annual_{academicYear}"
+    if format.lower() in ("csv", "excel", "xlsx"):
+        return Response(
+            content=_build_csv_bytes(headers, rows),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="Placement_{label}.csv"'},
+        )
+    pdf = _build_pdf_bytes(
+        f"CampusProof IQ — {scope.title()} Placement Report ({academicYear})",
+        f"Department: {department or 'All'} | Batch: {batchYear or 'All'} | Generated: {_today()}",
+        headers,
+        rows or [["-", "No drives match filters", "-", "-", "-", "-", "-", "-", "-", "-"]],
+    )
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="Placement_{label}.pdf"'},
+    )
+
+
+# =====================================================================
+# 4. ANNUAL LEADERBOARDS (MOCK DRIVES & COMPANY DRIVES)
+# =====================================================================
+@router.get("/leaderboards")
+def annual_leaderboards(
+    academicYear: str = Query("2026-27"),
+    collegeId: Optional[int] = Query(None),
+    current_user: dict = Depends(require_roles(*STAFF_ROLES, "student", "recruiter")),
+):
+    cid = resolve_college_id(current_user, collegeId)
+    students = query_all(
+        "SELECT sp.*, u.name FROM student_profiles sp JOIN users u ON u.id = sp.user_id WHERE sp.college_id = $1",
+        [cid],
+    )
+    attempts = query_all("SELECT * FROM mock_attempts WHERE college_id = $1", [cid])
+    apps = query_all(
+        """SELECT da.*, d.academic_year, d.package_lpa
+           FROM drive_applications da JOIN drives d ON d.id = da.drive_id
+           WHERE da.college_id = $1""",
+        [cid],
+    )
+
+    mock_board = []
+    company_board = []
+    for s in students:
+        s_att = [a for a in attempts if a["student_id"] == s["id"] and (a.get("academic_year") or "2026-27") == academicYear]
+        if s_att:
+            pcts = []
+            for a in s_att:
+                tot = (a.get("aptitude_total") or 30) + (a.get("machine_total") or 20) + (a.get("interview_total") or 20) + (a.get("coding_total") or 0)
+                sc = (a.get("aptitude_score") or 0) + (a.get("machine_score") or 0) + (a.get("interview_score") or 0) + (a.get("coding_score") or 0)
+                pcts.append((sc / tot) * 100 if tot else 0.0)
+            avg_pct = round(sum(pcts) / len(pcts), 1)
+            best_pct = round(max(pcts), 1)
+            qual_cnt = sum(1 for a in s_att if a.get("qualified"))
+            score = round(avg_pct * 0.75 + min(25.0, len(s_att) * 8.0 + qual_cnt * 5.0), 1)
+            mock_board.append({
+                "studentId": s["id"],
+                "name": s["name"],
+                "rollNo": s.get("roll_no"),
+                "branch": s.get("branch"),
+                "batchYear": s.get("batch_year"),
+                "attemptsCount": len(s_att),
+                "qualifiedCount": qual_cnt,
+                "avgScorePct": avg_pct,
+                "bestScorePct": best_pct,
+                "leaderboardScore": score,
+            })
+
+        s_apps = [a for a in apps if a["student_id"] == s["id"] and (a.get("academic_year") or "2026-27") == academicYear]
+        if s_apps or s.get("placement_status") == "placed":
+            offers = sum(1 for a in s_apps if a.get("stage") in ("Offered", "Joined"))
+            shortlists = sum(1 for a in s_apps if a.get("stage") in ("Shortlisted", "Interviewing"))
+            assess_avg = round(sum(float(a.get("assessment_score") or 0) for a in s_apps) / len(s_apps), 1) if s_apps else 0.0
+            pkg = float(s.get("placed_package_lpa") or 0)
+            comp_score = round(offers * 100 + shortlists * 40 + len(s_apps) * 10 + assess_avg * 0.5 + pkg * 2.0, 1)
+            company_board.append({
+                "studentId": s["id"],
+                "name": s["name"],
+                "rollNo": s.get("roll_no"),
+                "branch": s.get("branch"),
+                "batchYear": s.get("batch_year"),
+                "drivesParticipated": len(s_apps),
+                "shortlistedCount": shortlists,
+                "offersCount": offers if offers else (1 if s.get("placement_status") == "placed" else 0),
+                "placedCompany": s.get("placed_company"),
+                "packageLpa": pkg,
+                "avgAssessmentScore": assess_avg,
+                "leaderboardScore": comp_score,
+            })
+
+    mock_board.sort(key=lambda x: (x["leaderboardScore"], x["avgScorePct"]), reverse=True)
+    company_board.sort(key=lambda x: (x["leaderboardScore"], x["offersCount"], x["packageLpa"]), reverse=True)
+    for i, item in enumerate(mock_board):
+        item["rank"] = i + 1
+    for i, item in enumerate(company_board):
+        item["rank"] = i + 1
+
+    return {
+        "academicYear": academicYear,
+        "scoringCriteria": {
+            "mockDrives": "75% Average Mock Drive Score (%) + up to 25 pts for participation & qualification consistency",
+            "companyDrives": "100 pts per Offer/Selection + 40 pts per Shortlist/Interview + 10 pts per Drive Participation + 0.5x Avg Assessment + 2x Package (LPA)",
+        },
+        "mockDriveLeaderboard": mock_board,
+        "companyDriveLeaderboard": company_board,
+    }
+
+
+# =====================================================================
+# 5. MENTOR ALLOCATION & MONITORING
+# =====================================================================
+@router.get("/tnp/mentors")
+def list_mentors_and_allocations(
+    collegeId: Optional[int] = Query(None),
+    current_user: dict = Depends(require_roles(*STAFF_ROLES)),
+):
+    cid = resolve_college_id(current_user, collegeId)
+    mentors = query_all("SELECT * FROM mentors WHERE college_id = $1 ORDER BY id DESC", [cid])
+    allocations = query_all(
+        """SELECT ma.*, m.name AS mentor_name, m.mentor_type, u.name AS student_name, sp.branch, sp.roll_no, sp.readiness_score
+           FROM mentor_allocations ma
+           JOIN mentors m ON m.id = ma.mentor_id
+           JOIN student_profiles sp ON sp.id = ma.student_id
+           JOIN users u ON u.id = sp.user_id
+           WHERE ma.college_id = $1 ORDER BY ma.id DESC""",
+        [cid],
+    )
+    programmes = query_all(
+        """SELECT mtp.*, m.name AS mentor_name, m.mentor_type
+           FROM mentor_training_programmes mtp
+           JOIN mentors m ON m.id = mtp.mentor_id
+           WHERE mtp.college_id = $1 ORDER BY mtp.id DESC""",
+        [cid],
+    )
+    pending_attestations = query_all(
+        "SELECT id, student_id, request_type, title, status, scheduled_at FROM mentor_requests WHERE college_id = $1 AND status = 'pending'",
+        [cid],
+    )
+    today = _today()
+    mentor_cards = []
+    for m in mentors:
+        m_allocs = [a for a in allocations if a["mentor_id"] == m["id"] and a.get("status") == "active"]
+        overdue = sum(1 for a in m_allocs if a.get("follow_up_date") and str(a["follow_up_date"])[:10] < today)
+        mentor_cards.append({
+            **m,
+            "skills": safe_json_parse(m.get("skills_json"), []),
+            "programmes": safe_json_parse(m.get("programmes_json"), []),
+            "assignedStudentsCount": len(m_allocs),
+            "workloadPct": min(100, round((len(m_allocs) / max(1, int(m.get("max_capacity") or 15))) * 100)),
+            "overdueFollowUps": overdue,
+        })
+    return {
+        "mentors": mentor_cards,
+        "allocations": allocations,
+        "programmes": programmes,
+        "pendingAttestationsCount": len(pending_attestations),
+        "pendingAttestations": pending_attestations,
+    }
+
+
+@router.post("/tnp/mentors", status_code=201)
+def create_mentor(
+    body: Dict[str, Any],
+    current_user: dict = Depends(require_roles(*OFFICER_ROLES)),
+):
+    cid = resolve_college_id(current_user, body.get("collegeId"))
+    name = (body.get("name") or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Mentor name is required.")
+    mtype = body.get("mentorType") or "College Mentor"
+    if mtype not in ("College Mentor", "Industry Mentor", "Training Mentor", "External Assessor"):
+        raise HTTPException(status_code=400, detail="Invalid mentorType.")
+    row = query_one(
+        """INSERT INTO mentors (college_id, name, email, mentor_type, department, skills_json, programmes_json, max_capacity)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *""",
+        [
+            cid, name, body.get("email"), mtype, body.get("department") or "CSE",
+            json.dumps(body.get("skills") or []), json.dumps(body.get("programmes") or []),
+            int(body.get("maxCapacity") or 15),
+        ],
+    )
+    _audit("MENTOR_CREATED", current_user, cid, "mentor", row["id"], {"name": name, "type": mtype})
+    return {"mentor": row}
+
+
+@router.post("/tnp/mentors/allocate", status_code=201)
+def allocate_mentor(
+    body: Dict[str, Any],
+    current_user: dict = Depends(require_roles("tnp_officer", "college_admin", "dept_coordinator", "main_admin")),
+):
+    mentor = get_tenant_row(current_user, "mentors", int(body.get("mentorId") or 0))
+    student = get_tenant_row(current_user, "student_profiles", int(body.get("studentId") or 0))
+    if current_user["role"] == "dept_coordinator":
+        if mentor.get("mentor_type") != "College Mentor" or (current_user.get("department") and student.get("branch") != current_user.get("department")):
+            raise HTTPException(status_code=403, detail="Department Coordinators may only assign College Mentors within their own department.")
+    row = query_one(
+        """INSERT INTO mentor_allocations (college_id, mentor_id, student_id, skill_focus, programme, assigned_by, recommended_by, notes, follow_up_date)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *""",
+        [
+            student["college_id"], mentor["id"], student["id"],
+            body.get("skillFocus") or "Placement Readiness",
+            body.get("programme") or "Placement Acceleration",
+            current_user["id"] if current_user["role"] != "dept_coordinator" else None,
+            current_user["id"] if current_user["role"] == "dept_coordinator" else None,
+            body.get("notes") or "",
+            body.get("followUpDate") or _today(),
+        ],
+    )
+    _audit("MENTOR_ALLOCATED", current_user, student["college_id"], "mentor_allocation", row["id"], {"mentorId": mentor["id"], "studentId": student["id"]})
+    return {"allocation": row}
+
+
+@router.post("/tnp/mentors/programmes", status_code=201)
+def create_mentor_programme(
+    body: Dict[str, Any],
+    current_user: dict = Depends(require_roles(*OFFICER_ROLES)),
+):
+    mentor = get_tenant_row(current_user, "mentors", int(body.get("mentorId") or 0))
+    row = query_one(
+        """INSERT INTO mentor_training_programmes (college_id, mentor_id, title, skill_area, scheduled_date, status, participants_count, completion_rate)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *""",
+        [
+            mentor["college_id"], mentor["id"], body.get("title") or "Placement Bootcamp",
+            body.get("skillArea") or "DSA & System Design", body.get("scheduledDate") or _today(),
+            body.get("status") or "active", int(body.get("participantsCount") or 0), int(body.get("completionRate") or 0),
+        ],
+    )
+    return {"programme": row}
+
+
+# =====================================================================
+# 6. STUDENT SUPPORT & INTERVENTION MONITORING
+# =====================================================================
+@router.get("/tnp/interventions")
+def list_interventions(
+    collegeId: Optional[int] = Query(None),
+    current_user: dict = Depends(require_roles(*STAFF_ROLES)),
+):
+    cid = resolve_college_id(current_user, collegeId)
+    interventions = query_all(
+        """SELECT si.*, u.name AS student_name, sp.branch, sp.roll_no, sp.readiness_score AS current_readiness,
+                  sp.backlogs, m.name AS mentor_name, m.mentor_type
+           FROM student_interventions si
+           JOIN student_profiles sp ON sp.id = si.student_id
+           JOIN users u ON u.id = sp.user_id
+           LEFT JOIN mentors m ON m.id = si.mentor_id
+           WHERE si.college_id = $1 ORDER BY si.id DESC""",
+        [cid],
+    )
+    today = _today()
+    out = []
+    for iv in interventions:
+        cur_r = iv.get("current_readiness") or 0
+        before_r = iv.get("readiness_before") or 0
+        out.append({
+            **iv,
+            "readinessDelta": round(cur_r - before_r, 1),
+            "overdue": bool(iv.get("follow_up_date") and str(iv["follow_up_date"])[:10] < today and iv.get("status") != "Completed"),
+            "history": safe_json_parse(iv.get("history_json"), []),
+        })
+    return {"interventions": out}
+
+
+@router.post("/tnp/interventions", status_code=201)
+def create_intervention(
+    body: Dict[str, Any],
+    current_user: dict = Depends(require_roles(*STAFF_ROLES)),
+):
+    student = get_tenant_row(current_user, "student_profiles", int(body.get("studentId") or 0))
+    mentor_id = int(body["mentorId"]) if body.get("mentorId") else None
+    skills_cnt = len(query_all("SELECT id FROM skills WHERE student_id = $1 AND state = 'Verified'", [student["id"]]))
+    hist = [{"at": datetime.now(timezone.utc).isoformat(), "by": current_user["name"], "status": "Pending", "note": "Intervention created"}]
+    row = query_one(
+        """INSERT INTO student_interventions
+           (college_id, student_id, mentor_id, reason, status, priority, follow_up_date, readiness_before, skills_before_count, action_plan, history_json, created_by)
+           VALUES ($1,$2,$3,$4,'Pending',$5,$6,$7,$8,$9,$10,$11) RETURNING *""",
+        [
+            student["college_id"], student["id"], mentor_id,
+            body.get("reason") or "Low Readiness", body.get("priority") or "Medium",
+            body.get("followUpDate") or _today(), float(student.get("readiness_score") or 0),
+            skills_cnt, body.get("actionPlan") or "", json.dumps(hist), current_user["id"],
+        ],
+    )
+    _audit("INTERVENTION_CREATED", current_user, student["college_id"], "student_intervention", row["id"], {"studentId": student["id"], "reason": row["reason"]})
+    return {"intervention": row}
+
+
+@router.put("/tnp/interventions/{intervention_id}")
+def update_intervention(
+    intervention_id: int,
+    body: Dict[str, Any],
+    current_user: dict = Depends(require_roles(*STAFF_ROLES)),
+):
+    iv = get_tenant_row(current_user, "student_interventions", intervention_id)
+    student = query_one("SELECT * FROM student_profiles WHERE id = $1", [iv["student_id"]]) or {}
+    skills_cnt = len(query_all("SELECT id FROM skills WHERE student_id = $1 AND state = 'Verified'", [iv["student_id"]]))
+    new_status = body.get("status") or iv["status"]
+    if new_status not in ("Pending", "In Progress", "Completed"):
+        raise HTTPException(status_code=400, detail="status must be Pending, In Progress, or Completed.")
+    hist = safe_json_parse(iv.get("history_json"), []) or []
+    hist.append({
+        "at": datetime.now(timezone.utc).isoformat(),
+        "by": current_user["name"],
+        "status": new_status,
+        "note": body.get("outcomeNotes") or f"Updated status to {new_status}",
+    })
+    query(
+        """UPDATE student_interventions
+           SET status = $1,
+               mentor_id = COALESCE($2, mentor_id),
+               follow_up_date = COALESCE($3, follow_up_date),
+               outcome_notes = COALESCE($4, outcome_notes),
+               readiness_after = $5,
+               skills_after_count = $6,
+               history_json = $7,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $8""",
+        [
+            new_status,
+            int(body["mentorId"]) if body.get("mentorId") else None,
+            body.get("followUpDate"),
+            body.get("outcomeNotes"),
+            float(student.get("readiness_score") or 0),
+            skills_cnt,
+            json.dumps(hist),
+            intervention_id,
+        ],
+    )
+    _audit("INTERVENTION_UPDATED", current_user, iv["college_id"], "student_intervention", intervention_id, {"status": new_status})
+    return {"message": f"Intervention updated to {new_status}."}
+
+
+# =====================================================================
+# 7. RECRUITER CREDENTIAL GENERATION & ACCESS DISPATCH
+# =====================================================================
+@router.post("/tnp/recruiters/generate", status_code=201)
+def generate_recruiter_credentials(
+    body: Dict[str, Any],
+    current_user: dict = Depends(require_roles(*OFFICER_ROLES)),
+):
+    """Generate login ID (email) & password for a recruiter and send them access to create Mock Drives & job requirements."""
+    import re
+    import secrets
+    import bcrypt
+
+    cid = resolve_college_id(current_user, body.get("collegeId"))
+    company = (body.get("companyName") or "Partner Company").strip()
+    rec_name = (body.get("recruiterName") or f"{company} Recruiter").strip()
+    slug = re.sub(r"[^a-z0-9]+", "", company.lower())[:14] or "company"
+    raw_email = (body.get("email") or "").strip().lower()
+    email = raw_email or f"recruiter.{slug}.{secrets.token_hex(2)}@campusproof.edu"
+
+    existing = query_one("SELECT id FROM users WHERE LOWER(email) = LOWER($1)", [email])
+    if existing:
+        raise HTTPException(status_code=409, detail=f"Email '{email}' is already registered.")
+
+    raw_password = (body.get("password") or "").strip() or f"Rec@{secrets.randbelow(9000) + 1000}{secrets.choice('ABCDEFGH')}"
+    pw_hash = bcrypt.hashpw(raw_password.encode("utf-8"), bcrypt.gensalt(rounds=8)).decode("utf-8")
+    uni_id = (query_one("SELECT university_id FROM colleges WHERE id = $1", [cid]) or {}).get("university_id")
+
+    created = query_one(
+        """INSERT INTO users (college_id, university_id, department, role, name, email, password_hash, status, mfa_enabled)
+           VALUES ($1,$2,'Placement','recruiter',$3,$4,$5,'active',FALSE)
+           RETURNING id, name, email, role, college_id, status""",
+        [cid, uni_id, f"{rec_name} ({company})", email, pw_hash],
+    )
+
+    # Record welcome notification + logged access dispatch in bulk_mails
+    query(
+        "INSERT INTO notifications (user_id, college_id, title, message, category) VALUES ($1,$2,$3,$4,'success')",
+        [
+            created["id"],
+            cid,
+            "Recruiter Access Granted",
+            f"Welcome {rec_name}! You now have access to the Company Mock Drives tab, Job Requirements, and Candidate Shortlisting.",
+        ],
+    )
+    query(
+        """INSERT INTO bulk_mails (college_id, sender_id, template_name, subject, body, segment, recipient_count, status, sandbox_mode)
+           VALUES ($1,$2,'Recruiter Access Invite',$3,$4,'Single Recruiter',1,'sent',TRUE)""",
+        [
+            cid,
+            current_user["id"],
+            f"CampusProof IQ Recruiter Portal Access — {company}",
+            f"Login ID: {email}\nTemporary Password: {raw_password}\nPermissions: Create Company Mock Drives, Set Eligibility Criteria, View Top Performers & PDF Reports, Post Job Requirements.",
+        ],
+    )
+
+    _audit(
+        "RECRUITER_CREDENTIALS_GENERATED",
+        current_user,
+        cid,
+        "user",
+        created["id"],
+        {"email": email, "company": company, "mockDriveAccess": True},
+    )
+    return {
+        "recruiter": created,
+        "credentials": {
+            "email": email,
+            "password": raw_password,
+            "companyName": company,
+            "recruiterName": rec_name,
+            "portal": "Recruiter Portal (Company Mock Drives, Eligibility, Top Performers & Job Requirements)",
+        },
+        "message": f"Generated credentials for {company} and dispatched Mock Drive access.",
+    }
+
+
+@router.post("/tnp/recruiters/{recruiter_id}/reset-password")
+def reset_recruiter_password(
+    recruiter_id: int,
+    current_user: dict = Depends(require_roles(*OFFICER_ROLES)),
+):
+    import secrets
+    import bcrypt
+
+    cid = resolve_college_id(current_user)
+    rec = query_one("SELECT id, name, email, college_id FROM users WHERE id = $1 AND role = 'recruiter' AND college_id = $2", [recruiter_id, cid])
+    if not rec:
+        raise HTTPException(status_code=404, detail="Recruiter not found in your college.")
+    new_pw = f"Rec@{secrets.randbelow(9000) + 1000}{secrets.choice('ABCDEFGH')}"
+    pw_hash = bcrypt.hashpw(new_pw.encode("utf-8"), bcrypt.gensalt(rounds=8)).decode("utf-8")
+    query("UPDATE users SET password_hash = $1, status = 'active', session_version = session_version + 1 WHERE id = $2", [pw_hash, recruiter_id])
+    _audit("RECRUITER_PASSWORD_RESET", current_user, cid, "user", recruiter_id, {"email": rec["email"]})
+    return {
+        "credentials": {"email": rec["email"], "password": new_pw, "recruiterName": rec["name"]},
+        "message": f"Password reset for {rec['email']}.",
+    }

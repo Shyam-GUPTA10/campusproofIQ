@@ -1,0 +1,110 @@
+const TOKEN_KEY = 'campusproof_token';
+
+export function getToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+export function setToken(token: string | null) {
+  if (token) localStorage.setItem(TOKEN_KEY, token);
+  else localStorage.removeItem(TOKEN_KEY);
+}
+
+export async function apiRequest<T = any>(path: string, options: RequestInit = {}): Promise<T> {
+  const token = getToken();
+  const headers: Record<string, string> = {};
+  if (!(options.body instanceof FormData)) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  const resp = await fetch(path, {
+    ...options,
+    headers: {
+      ...headers,
+      ...(options.headers as Record<string, string> | undefined),
+    },
+  });
+
+  if (!resp.ok) {
+    const errBody = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
+    throw new Error(errBody.error || `Request failed (${resp.status})`);
+  }
+
+  return resp.json();
+}
+
+export async function downloadFile(path: string, filename: string) {
+  const token = getToken();
+  const resp = await fetch(path, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!resp.ok) {
+    throw new Error(`Download failed (${resp.status})`);
+  }
+  const blob = await resp.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+const INLINE_TYPES = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp', 'text/plain'];
+
+export class FileUnavailableError extends Error {}
+
+/** File name from a stored evidence/resume URL (current /api/files/... or legacy /uploads/...). */
+export function storedFileName(fileUrl: string): string | null {
+  const match = /^\/(?:api\/files|uploads)\/([A-Za-z0-9][A-Za-z0-9._-]{0,199})$/.exec(fileUrl || '');
+  return match ? match[1] : null;
+}
+
+/**
+ * Open an uploaded file the signed-in user is allowed to see. Stored URLs are not public: the backend issues a
+ * short-lived signed link after checking access. PDFs, images and text open in a new tab; other types download.
+ * The tab is opened synchronously (before any await) so popup blockers allow it.
+ */
+export async function openProtectedFile(fileUrl: string, suggestedName = 'evidence'): Promise<void> {
+  const name = storedFileName(fileUrl);
+  if (!name) throw new FileUnavailableError('This record does not point to a stored file.');
+  const tab = window.open('', '_blank');
+  try {
+    const token = getToken();
+    const linkResp = await fetch(`/api/files/${encodeURIComponent(name)}/link`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!linkResp.ok) {
+      const body = await linkResp.json().catch(() => ({}));
+      if (linkResp.status === 410) throw new FileUnavailableError(body.error || 'The file is missing on the server.');
+      if (linkResp.status === 404) throw new FileUnavailableError('File not found, or you do not have access to it.');
+      throw new Error(body.error || `Could not open the file (${linkResp.status}).`);
+    }
+    const { url } = await linkResp.json();
+    const fileResp = await fetch(url);
+    if (!fileResp.ok) throw new FileUnavailableError(`The file could not be downloaded (${fileResp.status}).`);
+    const type = (fileResp.headers.get('content-type') || '').split(';')[0].trim();
+    const blob = new Blob([await fileResp.blob()], { type: type || 'application/octet-stream' });
+    const objectUrl = URL.createObjectURL(blob);
+    if (INLINE_TYPES.includes(type) && tab) {
+      tab.opener = null;
+      tab.location.href = objectUrl;
+    } else {
+      tab?.close();
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = name || suggestedName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+  } catch (err) {
+    tab?.close();
+    throw err;
+  }
+}

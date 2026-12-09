@@ -1,0 +1,266 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --color-ink: #17151B;
+  --color-orange: #F05A28;
+  --color-orange-text: #BF3B0B;
+  --color-proof-green: #1F7A4D;
+  --color-paper: #F3EFE7;
+  --color-surface: #FFFAF4;
+  --color-border: #DFD7C8;
+}
+
+@layer base {
+  body {
+    background-color: #F3EFE7;
+    color: #17151B;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    transition: background-color 0.25s ease, color 0.25s ease;
+  }
+  .dark body {
+    background-color: #060A13;
+    background-image:
+      radial-gradient(at 15% 10%, rgba(240, 90, 40, 0.14) 0px, transparent 45%),
+      radial-gradient(at 85% 20%, rgba(56, 189, 248, 0.12) 0px, transparent 45%),
+      radial-gradient(at 50% 90%, rgba(31, 122, 77, 0.12) 0px, transparent 50%);
+    background-attachment: fixed;
+    color: #F1F5F9;
+  }
+  code, pre {
+    font-family: 'JetBrains Mono', monospace;
+  }
+}
+
+/* Glassmorphism utilities for cards, tabs, and option pills */
+.glass-card {
+  background: rgba(255, 250, 244, 0.85);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(223, 215, 200, 0.9);
+}
+.dark .glass-card {
+  background: linear-gradient(145deg, rgba(15, 23, 42, 0.84), rgba(9, 14, 28, 0.78)) !important;
+  border: 1px solid rgba(148, 163, 184, 0.2) !important;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+.dark table thead th {
+  background-color: rgba(15, 23, 42, 0.85) !important;
+  color: #94A3B8 !important;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2) !important;
+}
+.dark table tbody tr:hover {
+  background-color: rgba(30, 41, 59, 0.55) !important;
+}
+.dark aside {
+  background: linear-gradient(180deg, rgba(11, 17, 32, 0.92), rgba(7, 11, 22, 0.95)) !important;
+  backdrop-filter: blur(20px);
+  border-right: 1px solid rgba(148, 163, 184, 0.16) !important;
+}
+.dark header {
+  background: rgba(9, 14, 26, 0.82) !important;
+  backdrop-filter: blur(20px);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16) !important;
+}
+.dark button {
+  transition: transform 0.15s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+}
+.dark button:not(:disabled):hover {
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+}
+
+.glass-option {
+  background: rgba(255, 250, 244, 0.78);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(207, 196, 178, 0.85);
+  transition: all 0.2s ease;
+}
+.glass-option:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 16px rgba(240, 90, 40, 0.12);
+}
+.dark .glass-option {
+  background: rgba(23, 33, 54, 0.72) !important;
+  border: 1px solid rgba(148, 163, 184, 0.22) !important;
+  color: #F1F5F9 !important;
+}
+.dark .glass-option:hover {
+  background: rgba(36, 50, 78, 0.85) !important;
+  border-color: rgba(240, 90, 40, 0.5) !important;
+  box-shadow: 0 6px 20px rgba(240, 90, 40, 0.18);
+}
+
+/* Universal Dark Mode Surface, Border & Text Adaptation across ALL portals (including /opacity variants) */
+.dark [class*="bg-[#F3EFE7]"],
+.dark [class*="bg-[#F8F6F2]"] {
+  background-color: rgba(9, 14, 26, 0.68) !important;
+  backdrop-filter: blur(12px);
+}
+.dark [class*="bg-[#FFFAF4]"],
+.dark [class*="bg-white"] {
+  background-color: rgba(15, 23, 42, 0.74) !important;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.dark [class*="bg-[#EAE3D5]"] {
+  background-color: rgba(30, 41, 59, 0.78) !important;
+}
+.dark [class*="border-[#DFD7C8]"],
+.dark [class*="border-[#CFC4B2]"],
+.dark [class*="border-[#EAE3D5]"] {
+  border-color: rgba(148, 163, 184, 0.2) !important;
+}
+
+/* High-contrast text overrides in dark mode */
+.dark [class*="text-[#17151B]"] {
+  color: #F8FAFC !important;
+}
+.dark [class*="text-[#2D2824]"],
+.dark [class*="text-[#4A433C]"] {
+  color: #CBD5E1 !important;
+}
+.dark [class*="text-[#6A6158]"],
+.dark [class*="text-[#7E746A]"] {
+  color: #94A3B8 !important;
+}
+.dark [class*="text-[#BF3B0B]"] {
+  color: #FB923C !important;
+}
+.dark [class*="text-[#1F7A4D]"] {
+  color: #34D399 !important;
+}
+.dark .text-rose-700,
+.dark .text-rose-800 {
+  color: #FDA4AF !important;
+}
+.dark .text-amber-700,
+.dark .text-amber-800 {
+  color: #FCD34D !important;
+}
+.dark .text-emerald-700,
+.dark .text-emerald-800 {
+  color: #6EE7B7 !important;
+}
+
+/* Form inputs & dropdowns */
+.dark input,
+.dark select,
+.dark textarea {
+  background-color: rgba(11, 17, 32, 0.85) !important;
+  border-color: rgba(148, 163, 184, 0.28) !important;
+  color: #F1F5F9 !important;
+}
+.dark input::placeholder,
+.dark textarea::placeholder {
+  color: #64748B !important;
+}
+.dark select option {
+  background-color: #0F172A;
+  color: #F1F5F9;
+}
+
+/* Recharts modern dark mode + glassy tooltip & glow */
+.dark .recharts-wrapper {
+  filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.28));
+}
+.dark .recharts-cartesian-axis-line,
+.dark .recharts-cartesian-axis-tick-line {
+  stroke: rgba(148, 163, 184, 0.22) !important;
+}
+.dark .recharts-cartesian-axis-tick-value,
+.dark .recharts-text {
+  fill: #94A3B8 !important;
+}
+.dark .recharts-cartesian-grid line {
+  stroke: rgba(148, 163, 184, 0.12) !important;
+}
+.dark .recharts-tooltip-cursor {
+  fill: rgba(56, 189, 248, 0.09) !important;
+  stroke: rgba(56, 189, 248, 0.35) !important;
+}
+.dark .recharts-bar-rectangle path {
+  filter: drop-shadow(0 4px 10px rgba(240, 90, 40, 0.22));
+  transition: opacity 0.2s ease, filter 0.2s ease;
+}
+.dark .recharts-bar-rectangle:hover path {
+  opacity: 0.92;
+  filter: drop-shadow(0 6px 16px rgba(56, 189, 248, 0.35));
+}
+.dark .recharts-line-curve,
+.dark .recharts-area-curve {
+  filter: drop-shadow(0 3px 8px rgba(56, 189, 248, 0.35));
+}
+.dark .recharts-legend-item-text {
+  color: #CBD5E1 !important;
+}
+.dark .recharts-default-tooltip {
+  background-color: rgba(10, 15, 28, 0.92) !important;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(148, 163, 184, 0.25) !important;
+  border-radius: 14px !important;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55) !important;
+  color: #F8FAFC !important;
+}
+.dark .recharts-tooltip-label {
+  color: #F8FAFC !important;
+  font-weight: 700 !important;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #F3EFE7;
+}
+.dark ::-webkit-scrollbar-track {
+  background: #060A13;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(240, 90, 40, 0.45);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(191, 59, 11, 0.8);
+}
+
+@keyframes edOrbitSpin {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@keyframes edOrbitReverse {
+  0% { transform: rotate(360deg) scale(1); }
+  50% { transform: rotate(180deg) scale(1.06); }
+  100% { transform: rotate(0deg) scale(1); }
+}
+
+@keyframes edBlobMorph {
+  0%, 100% { border-radius: 48% 52% 55% 45% / 46% 54% 46% 54%; }
+  33% { border-radius: 56% 44% 48% 52% / 54% 42% 58% 46%; }
+  66% { border-radius: 44% 56% 52% 48% / 48% 58% 42% 52%; }
+}
+
+@keyframes edVoiceBar {
+  0%, 100% { transform: scaleY(0.35); }
+  50% { transform: scaleY(1); }
+}
+
+.ed-orb-spin-slow {
+  animation: edOrbitSpin 7s linear infinite, edBlobMorph 6s ease-in-out infinite;
+}
+
+.ed-orb-spin-fast {
+  animation: edOrbitSpin 2.2s linear infinite, edBlobMorph 2.8s ease-in-out infinite;
+}
+
+.ed-orb-ring-rev {
+  animation: edOrbitReverse 5.5s linear infinite;
+}
+
+.ed-voice-bar {
+  animation: edVoiceBar 0.85s ease-in-out infinite;
+}

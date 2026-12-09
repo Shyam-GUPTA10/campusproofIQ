@@ -1,0 +1,50 @@
+# Python virtual envs
+venv/
+.venv/
+
+# SQLite fallback database files (would otherwise get committed)
+*.db
+*.sqlite
+*.sqlite3
+
+# Uploads (your doc's tree shows server/server/uploads/, which the current rule doesn't match)
+**/uploads/*
+!**/uploads/.gitkeep
+
+# Dependencies
+node_modules/
+client/node_modules/
+__pycache__/
+*.py[cod]
+
+# Environment secrets (NEVER commit real API keys or DB URLs)
+.env
+server/.env
+client/.env
+*.env.local
+
+# Build outputs & uploads
+client/dist/
+server/uploads/*
+!server/uploads/.gitkeep
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
+
+# Next.js, Playwright, and local dependency caches
+.next/
+client/.next/
+client/next-env.d.ts
+client/playwright-report/
+client/test-results/
+*.tsbuildinfo
+.deps/
+.npm-cache/
+.browser-cache/
+.pytest_cache/
+
+.pg-verification/
+.pytest-verification/
+client/.next-e2e/
