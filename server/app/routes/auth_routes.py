@@ -25,19 +25,17 @@ from .files_routes import file_url_for
 router = APIRouter()
 
 DEMO_ACCOUNTS = [
-    {"label": "Main Administrator", "email": "main-admin@example.test", "role": "main_admin"},
-    {"label": "University Administrator", "email": "university-admin@example.test", "role": "university_admin"},
-    {"label": "College Administrator A", "email": "college-admin-a@example.test", "role": "college_admin"},
-    {"label": "College Administrator B", "email": "college-admin-b@example.test", "role": "college_admin"},
-    {"label": "Placement Officer A", "email": "placement-officer-a@example.test", "role": "tnp_officer"},
-    {"label": "Placement Officer B", "email": "placement-officer-b@example.test", "role": "tnp_officer"},
-    {"label": "Department Coordinator", "email": "coordinator@example.test", "role": "dept_coordinator"},
-    {"label": "Mentor", "email": "mentor@example.test", "role": "mentor"},
-    {"label": "Recruiter", "email": "recruiter@example.test", "role": "recruiter"},
-    *[
-        {"label": f"Demo Student {index:02d}", "email": f"student{index:02d}@example.test", "role": "student"}
-        for index in range(1, 19)
-    ],
+    {"label": "Main Admin (Platform)", "email": "mainadmin@campusproof.edu", "role": "main_admin", "password": "Admin@123"},
+    {"label": "University Admin (MTU)", "email": "univadmin@mtu.edu", "role": "university_admin", "password": "Univ@123"},
+    {"label": "College Admin (VPPCOE)", "email": "collegeadmin@vppcoe.edu", "role": "college_admin", "password": "College@123"},
+    {"label": "College Admin (SPIT)", "email": "collegeadmin@spit.edu", "role": "college_admin", "password": "College@123"},
+    {"label": "T&P Officer (VPPCOE)", "email": "tnp@vppcoe.edu", "role": "tnp_officer", "password": "Tnp@123"},
+    {"label": "T&P Officer (SPIT)", "email": "tnp@spit.edu", "role": "tnp_officer", "password": "Tnp@123"},
+    {"label": "Dept Coordinator (VPPCOE CSE)", "email": "dept@vppcoe.edu", "role": "dept_coordinator", "password": "Dept@123"},
+    {"label": "Mentor / Assessor (VPPCOE)", "email": "mentor@vppcoe.edu", "role": "mentor", "password": "Mentor@123"},
+    {"label": "Recruiter (TechCorp)", "email": "recruiter@techcorp.io", "role": "recruiter", "password": "Recruiter@123"},
+    {"label": "Student (VPPCOE - Rahul)", "email": "rahul.sharma@vppcoe.edu", "role": "student", "password": "Student@123"},
+    {"label": "Student (SPIT - Aditya)", "email": "aditya.joshi@spit.edu", "role": "student", "password": "Student@123"},
 ]
 
 UPLOAD_DIR = Path(__file__).resolve().parent.parent.parent / "uploads"

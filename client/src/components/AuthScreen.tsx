@@ -24,6 +24,7 @@ interface DemoAccount {
   label: string;
   email: string;
   role: string;
+  password?: string;
 }
 
 export const AuthScreen: React.FC<Props> = ({
@@ -298,23 +299,26 @@ export const AuthScreen: React.FC<Props> = ({
                     </p>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {demoAccounts.map((account) => (
-                      <button
-                        key={account.email}
-                        type="button"
-                        disabled={loading}
-                        aria-label={`Sign in as ${account.label}`}
-                        onClick={() => {
-                          setEmail(account.email);
-                          setPassword(demoPassword);
-                          void performLogin(account.email, demoPassword);
-                        }}
-                        className="text-left px-3 py-2 rounded-xl border border-[#DFD7C8] bg-[#F3EFE7] hover:border-[#F05A28] disabled:opacity-60"
-                      >
-                        <span className="block text-xs font-semibold text-[#17151B]">{account.label}</span>
-                        <span className="block text-[10px] text-[#6A6158]">{account.email}</span>
-                      </button>
-                    ))}
+                    {demoAccounts.map((account) => {
+                      const acctPw = account.password || demoPassword;
+                      return (
+                        <button
+                          key={account.email}
+                          type="button"
+                          disabled={loading}
+                          aria-label={`Sign in as ${account.label}`}
+                          onClick={() => {
+                            setEmail(account.email);
+                            setPassword(acctPw);
+                            void performLogin(account.email, acctPw);
+                          }}
+                          className="text-left px-3 py-2 rounded-xl border border-[#DFD7C8] bg-[#F3EFE7] hover:border-[#F05A28] disabled:opacity-60 cursor-pointer"
+                        >
+                          <span className="block text-xs font-semibold text-[#17151B]">{account.label}</span>
+                          <span className="block text-[10px] text-[#6A6158]">{account.email} • {acctPw}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </section>
               )}
