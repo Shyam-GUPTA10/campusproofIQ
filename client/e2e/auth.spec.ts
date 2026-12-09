@@ -14,10 +14,10 @@ test('Next.js proxies FastAPI and a student can sign in and restore a session', 
   await page.goto('/');
   const signIn = page.getByRole('button', { name: 'Sign In', exact: true });
   await expect(signIn).toBeVisible();
-  await page.locator('input[type=email]').first().fill('student01@example.test');
-  await page.locator('input[type=password]').first().fill(demoPassword);
+  await expect(page.getByRole('heading', { name: 'Explore the public demo' })).toBeVisible();
+  await expect(page.getByText(demoPassword, { exact: true })).toBeVisible();
   const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login'));
-  await signIn.click();
+  await page.getByRole('button', { name: 'Sign in as Demo Student 01' }).click();
   expect(await (await login).json()).toMatchObject({ user: { role: 'student' } });
   await expect(page.getByRole('button', { name: 'Demo Student 01', exact: true })).toBeVisible({ timeout: 20_000 });
 

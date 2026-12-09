@@ -30,6 +30,7 @@ export default defineConfig({
         CELERY_BROKER_URL: '',
         CELERY_RESULT_BACKEND: '',
         SEED_DEMO_DATA: 'true',
+        PUBLIC_DEMO_ACCESS: 'true',
         DEMO_MODE: 'false',
         DEMO_ACCOUNT_PASSWORD: process.env.DEMO_ACCOUNT_PASSWORD,
       },

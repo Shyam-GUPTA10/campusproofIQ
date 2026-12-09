@@ -3,6 +3,7 @@ External providers (Groq, Deepgram, GitHub) are replaced with an httpx MockTrans
 import importlib
 import io
 import json
+import os
 import secrets
 import sys
 
@@ -23,6 +24,7 @@ def app_env(monkeypatch, tmp_path):
     for key, value in {"APP_ENV": "development", "DATABASE_URL": "", "REDIS_URL": "", "CELERY_BROKER_URL": "",
                        "DEMO_MODE": "false", "SEED_DEMO_DATA": "true", "AUTH_CACHE_TTL_SECONDS": "0",
                        "DEMO_ACCOUNT_PASSWORD": secrets.token_urlsafe(24),
+                       "PUBLIC_DEMO_ACCESS": "false",
                        "MFA_ENCRYPTION_KEY": Fernet.generate_key().decode()}.items():
         monkeypatch.setenv(key, value)
     # Blank (not deleted): load_dotenv() in app.main must not pull real keys from server/.env into the tests.
@@ -74,6 +76,23 @@ def test_demo_seed_requires_an_explicit_password(app_env, monkeypatch):
 
     with pytest.raises(RuntimeError, match="DEMO_ACCOUNT_PASSWORD"):
         seed.seed_if_empty()
+
+
+def test_public_demo_accounts_require_explicit_opt_in(app_env, monkeypatch):
+    monkeypatch.delenv("PUBLIC_DEMO_ACCESS", raising=False)
+    hidden = app_env.get("/api/auth/colleges")
+    assert hidden.status_code == 200
+    assert hidden.json()["demoAccountsEnabled"] is False
+    assert hidden.json()["demoAccounts"] == []
+    assert hidden.json()["demoAccountPassword"] is None
+
+    monkeypatch.setenv("PUBLIC_DEMO_ACCESS", "true")
+    visible = app_env.get("/api/auth/colleges")
+    assert visible.status_code == 200
+    assert visible.json()["demoAccountsEnabled"] is True
+    assert len(visible.json()["demoAccounts"]) == 27
+    assert visible.json()["demoAccountPassword"] == os.environ["DEMO_ACCOUNT_PASSWORD"]
+    assert visible.headers["cache-control"] == "no-store"
 
 
 def mock_providers(monkeypatch, good_key="gsk_validtestkey123"):

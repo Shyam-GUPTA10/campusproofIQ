@@ -22,6 +22,7 @@ def runtime(monkeypatch):
     monkeypatch.setenv("DEMO_MODE", "false")
     monkeypatch.setenv("SEED_DEMO_DATA", "true")
     monkeypatch.setenv("DEMO_ACCOUNT_PASSWORD", secrets.token_urlsafe(24))
+    monkeypatch.setenv("PUBLIC_DEMO_ACCESS", "false")
     monkeypatch.setenv("MFA_ENCRYPTION_KEY", Fernet.generate_key().decode())
     for name in list(sys.modules):
         if name == "app" or name.startswith("app."):

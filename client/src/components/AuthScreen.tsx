@@ -20,6 +20,12 @@ interface Props {
   onReplayIntro?: () => void;
 }
 
+interface DemoAccount {
+  label: string;
+  email: string;
+  role: string;
+}
+
 export const AuthScreen: React.FC<Props> = ({
   onAuthenticated,
   initialMode = 'login',
@@ -28,6 +34,8 @@ export const AuthScreen: React.FC<Props> = ({
   const [mode, setMode] = useState<'login' | 'register'>(initialMode);
   const [colleges, setColleges] = useState<CollegeInfo[]>([]);
   const [departments, setDepartments] = useState<{ id: number; college_id: number; name: string; code: string }[]>([]);
+  const [demoAccounts, setDemoAccounts] = useState<DemoAccount[]>([]);
+  const [demoPassword, setDemoPassword] = useState('');
 
   // Login state
   const [email, setEmail] = useState('');
@@ -52,10 +60,17 @@ export const AuthScreen: React.FC<Props> = ({
   const [error, setError] = useState('');
 
   useEffect(() => {
-    apiRequest<{ colleges: CollegeInfo[]; departments: any[] }>('/api/auth/colleges')
+    apiRequest<{
+      colleges: CollegeInfo[];
+      departments: any[];
+      demoAccounts?: DemoAccount[];
+      demoAccountPassword?: string | null;
+    }>('/api/auth/colleges')
       .then((res) => {
         setColleges(res.colleges || []);
         setDepartments(res.departments || []);
+        setDemoAccounts(res.demoAccounts || []);
+        setDemoPassword(res.demoAccountPassword || '');
         if (res.colleges?.[0]) setRegCollegeId(String(res.colleges[0].id));
       })
       .catch(() => {});
@@ -271,6 +286,38 @@ export const AuthScreen: React.FC<Props> = ({
                 </button>
               </form>
 
+              {demoAccounts.length > 0 && (
+                <section className="p-4 rounded-2xl bg-[#FFFAF4] border border-[#DFD7C8] space-y-3" aria-label="Public demo accounts">
+                  <div>
+                    <h2 className="text-sm font-bold text-[#17151B]">Explore the public demo</h2>
+                    <p className="text-xs text-[#6A6158] mt-1">
+                      Isolated sample data only. The shared demo password is public and grants access to every listed role.
+                    </p>
+                    <p className="text-xs text-[#4A433C] mt-2">
+                      Demo password: <code className="font-mono font-semibold">{demoPassword}</code>
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {demoAccounts.map((account) => (
+                      <button
+                        key={account.email}
+                        type="button"
+                        disabled={loading}
+                        aria-label={`Sign in as ${account.label}`}
+                        onClick={() => {
+                          setEmail(account.email);
+                          setPassword(demoPassword);
+                          void performLogin(account.email, demoPassword);
+                        }}
+                        className="text-left px-3 py-2 rounded-xl border border-[#DFD7C8] bg-[#F3EFE7] hover:border-[#F05A28] disabled:opacity-60"
+                      >
+                        <span className="block text-xs font-semibold text-[#17151B]">{account.label}</span>
+                        <span className="block text-[10px] text-[#6A6158]">{account.email}</span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
             </div>
           ) : (
             <form onSubmit={handleRegister} className="p-6 rounded-2xl bg-[#FFFAF4] border border-[#DFD7C8] space-y-3.5">

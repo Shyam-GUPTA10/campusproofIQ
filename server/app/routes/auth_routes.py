@@ -24,6 +24,22 @@ from .files_routes import file_url_for
 
 router = APIRouter()
 
+DEMO_ACCOUNTS = [
+    {"label": "Main Administrator", "email": "main-admin@example.test", "role": "main_admin"},
+    {"label": "University Administrator", "email": "university-admin@example.test", "role": "university_admin"},
+    {"label": "College Administrator A", "email": "college-admin-a@example.test", "role": "college_admin"},
+    {"label": "College Administrator B", "email": "college-admin-b@example.test", "role": "college_admin"},
+    {"label": "Placement Officer A", "email": "placement-officer-a@example.test", "role": "tnp_officer"},
+    {"label": "Placement Officer B", "email": "placement-officer-b@example.test", "role": "tnp_officer"},
+    {"label": "Department Coordinator", "email": "coordinator@example.test", "role": "dept_coordinator"},
+    {"label": "Mentor", "email": "mentor@example.test", "role": "mentor"},
+    {"label": "Recruiter", "email": "recruiter@example.test", "role": "recruiter"},
+    *[
+        {"label": f"Demo Student {index:02d}", "email": f"student{index:02d}@example.test", "role": "student"}
+        for index in range(1, 19)
+    ],
+]
+
 UPLOAD_DIR = Path(__file__).resolve().parent.parent.parent / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -70,10 +86,21 @@ def get_colleges():
             "departments": query_all("SELECT id, college_id, name, code FROM departments ORDER BY id ASC"),
         }
         cache_set("colleges:v1", data, 30)
-    demo_accounts = APP_ENV != "production" and (os.getenv("SEED_DEMO_DATA") or "").strip().lower() == "true"
+    demo_password = (os.getenv("DEMO_ACCOUNT_PASSWORD") or "").strip()
+    demo_accounts = (
+        APP_ENV != "production"
+        and (os.getenv("SEED_DEMO_DATA") or "").strip().lower() == "true"
+        and (os.getenv("PUBLIC_DEMO_ACCESS") or "").strip().lower() == "true"
+        and len(demo_password) >= 16
+    )
     return JSONResponse(
-        content={**data, "demoAccountsEnabled": demo_accounts},
-        headers={"Cache-Control": "public, max-age=60"},
+        content={
+            **data,
+            "demoAccountsEnabled": demo_accounts,
+            "demoAccounts": DEMO_ACCOUNTS if demo_accounts else [],
+            "demoAccountPassword": demo_password if demo_accounts else None,
+        },
+        headers={"Cache-Control": "no-store" if demo_accounts else "public, max-age=60"},
     )
 
 

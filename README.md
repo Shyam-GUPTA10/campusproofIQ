@@ -2,6 +2,8 @@
 
 CampusProof IQ is a campus placement platform for students, placement teams, administrators, mentors, and recruiters. It uses Next.js, TypeScript, Tailwind CSS v4, FastAPI, and PostgreSQL. It can run against Neon PostgreSQL or a standard PostgreSQL instance.
 
+For role-by-role features, navigation buttons, and safe demo credential setup, see the [CampusProof IQ Feature Guide](docs/CampusProof_IQ_Feature_Guide.pdf).
+
 ## Project layout
 
 | Path | Contents |
@@ -12,7 +14,7 @@ CampusProof IQ is a campus placement platform for students, placement teams, adm
 | `server/test/` | pytest suite; `bench_simulated.py` is a manual benchmark |
 | `server/tools/` | Operator scripts: `check_apis.py` (verifies database and API keys; seeds demo data if empty), `db_latency.py` |
 | `monitoring/` | Prometheus configuration |
-| `docs/` | Implementation summary and security patch history |
+| `docs/` | Feature guide, implementation summary, and security patch history |
 
 ## Docker deployment
 
@@ -56,7 +58,7 @@ python -m pip install -r server/requirements.txt pytest
 npm ci --prefix client
 ```
 
-Copy `.env.example` to `server/.env` and set a unique `DEMO_ACCOUNT_PASSWORD` before enabling `SEED_DEMO_DATA=true`; all seeded demo accounts share that password. For PostgreSQL, run `python -m alembic -c server/alembic.ini upgrade head` before starting the API. With an empty `DATABASE_URL`, development uses a temporary SQLite database. Use `DEMO_MODE=true` with a locally chosen `DEMO_MFA_CODE` only when testing the demo's privileged login.
+Copy `.env.example` to `server/.env` and set a unique `DEMO_ACCOUNT_PASSWORD` before enabling `SEED_DEMO_DATA=true`; all seeded demo accounts share that password. Set `PUBLIC_DEMO_ACCESS=true` only on an isolated, non-production instance with synthetic data and no live integration credentials. This intentionally displays the shared password and provides sign-in buttons for every demo role, including main admin. Production refuses to start with public demo access enabled. For PostgreSQL, run `python -m alembic -c server/alembic.ini upgrade head` before starting the API. With an empty `DATABASE_URL`, development uses a temporary SQLite database. Use `DEMO_MODE=true` with a locally chosen `DEMO_MFA_CODE` only when testing the demo's privileged login.
 
 Run `npm run dev:server` and `npm run dev:client` in separate terminals and open http://localhost:5173. Next.js forwards relative API requests to port 5000. To use a different backend, set `API_ORIGIN` before launching Next.js or building its production output.
 

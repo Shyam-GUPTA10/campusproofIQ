@@ -18,6 +18,15 @@ load_dotenv()
 PROD = (
     os.getenv("APP_ENV") or "development"
 ).strip().lower() == "production"
+PUBLIC_DEMO_ACCESS = (os.getenv("PUBLIC_DEMO_ACCESS") or "").strip().lower() == "true"
+SEED_DEMO_DATA = (os.getenv("SEED_DEMO_DATA") or "").strip().lower() == "true"
+
+if PROD and PUBLIC_DEMO_ACCESS:
+    raise RuntimeError("PUBLIC_DEMO_ACCESS cannot be enabled when APP_ENV=production.")
+if PUBLIC_DEMO_ACCESS and not SEED_DEMO_DATA:
+    raise RuntimeError("PUBLIC_DEMO_ACCESS requires SEED_DEMO_DATA=true.")
+if PUBLIC_DEMO_ACCESS and len((os.getenv("DEMO_ACCOUNT_PASSWORD") or "").strip()) < 16:
+    raise RuntimeError("PUBLIC_DEMO_ACCESS requires a DEMO_ACCOUNT_PASSWORD of at least 16 characters.")
 
 UPLOAD_DIR = BASE_DIR / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
